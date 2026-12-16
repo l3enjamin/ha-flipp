@@ -1,0 +1,13 @@
+{
+  "domain": "flipp",
+  "name": "Flipp",
+  "codeowners": [
+    "@l3enjamin"
+  ],
+  "config_flow": true,
+  "documentation": "https://github.com/l3enjamin/ha-flipp",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/l3enjamin/ha-flipp/issues",
+  "version": "0.1.0"
+}

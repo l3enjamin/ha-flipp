@@ -1,0 +1,51 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Configure Flipp Grocery Deals",
+        "description": "Enter your postal code and the keywords of the grocery items you want to watch.",
+        "data": {
+          "postal_code": "Postal / Zip Code (e.g. V5H0C1)",
+          "watched_items": "Watched Items (comma-separated, e.g. milk, eggs, butter, salmon)",
+          "excluded_merchants": "Excluded Stores (comma-separated, e.g. No Frills)",
+          "included_merchants": "Allowed Stores Only (optional comma-separated, leave blank for all)",
+          "scan_interval": "Update Interval (Hours)"
+        }
+      }
+    },
+    "error": {
+      "invalid_postal_code": "Postal code cannot be empty.",
+      "empty_watched_items": "Please enter at least one watched item keyword.",
+      "cannot_connect": "Failed to connect to the Flipp API. Please check your internet connection.",
+      "invalid_response": "Received an unexpected response from Flipp.",
+      "unknown": "An unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "Flipp is already configured for this postal code."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Flipp Watchlist Options",
+        "description": "Update watched items, filter out unwanted stores, or adjust update frequency.",
+        "data": {
+          "watched_items": "Watched Items (comma-separated)",
+          "excluded_merchants": "Excluded Stores (select stores to filter out)",
+          "included_merchants": "Allowed Stores Only (optional, select stores to include or leave blank for all)",
+          "scan_interval": "Update Interval (Hours)"
+        }
+      }
+    },
+    "error": {
+      "empty_watched_items": "Please enter at least one watched item keyword."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "total_deals": {
+        "name": "Watched Deals Count"
+      }
+    }
+  }
+}
