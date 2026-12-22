@@ -11,13 +11,30 @@ import homeassistant.util.dt as dt_util
 
 from .api import FlippApiClient, FlippApiError, FlippDeal
 from .const import (
-    CONF_SCAN_INTERVAL,
+    DEFAULT_CLEANUP_UNUSED_LOGOS,
+    DEFAULT_CONFIG_MODE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MODE_STORE,
     normalize_merchant_key,
 )
+from .logo_manager import async_cleanup_unused_store_logos
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _match_selected_store(merchant_name: str, selected_map: dict[str, str]) -> str | None:
+    """Return canonical selected store key if merchant_name matches a selected store."""
+    if not merchant_name:
+        return None
+    key = normalize_merchant_key(merchant_name)
+    if key in selected_map:
+        return key
+    m_lower = merchant_name.lower().strip()
+    for sel_key, sel_name in selected_map.items():
+        if sel_name.lower().strip() in m_lower or m_lower in sel_name.lower().strip():
+            return sel_key
+    return None
 
 
 class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -31,11 +48,18 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         excluded_merchants: list[str] | None = None,
         included_merchants: list[str] | None = None,
         scan_interval_hours: int = DEFAULT_SCAN_INTERVAL,
+        config_mode: str = DEFAULT_CONFIG_MODE,
+        selected_stores: list[str] | None = None,
+        cleanup_unused_logos: bool = DEFAULT_CLEANUP_UNUSED_LOGOS,
     ) -> None:
         """Initialize the coordinator."""
         self.api = api
+        self.config_mode = config_mode if config_mode == MODE_STORE else DEFAULT_CONFIG_MODE
         self.watched_items = [
             item.strip().lower() for item in watched_items if item.strip()
+        ]
+        self.selected_stores = [
+            s.strip() for s in (selected_stores or []) if s.strip()
         ]
         self.excluded_merchants = [
             m.strip().lower() for m in (excluded_merchants or []) if m.strip()
@@ -43,9 +67,11 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.included_merchants = [
             m.strip().lower() for m in (included_merchants or []) if m.strip()
         ]
+        self.cleanup_unused_logos = bool(cleanup_unused_logos)
         self.postal_code = api.postal_code
         self._deal_images: dict[str, str] = {}
         self._store_logos: dict[str, str] = {}
+        self._active_logo_keys: set[str] = set()
 
         super().__init__(
             hass,
@@ -58,27 +84,174 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Check if a merchant is allowed based on excluded/included lists."""
         m_lower = (merchant_name or "").lower().strip()
 
-        # Check exclusions first (partial match, e.g. "no frills" matches "No Frills")
         for excluded in self.excluded_merchants:
             if excluded and excluded in m_lower:
                 return False
 
-        # If an inclusion list is provided, merchant must match one of them
         if self.included_merchants:
             return any(inc in m_lower for inc in self.included_merchants if inc)
 
         return True
 
+    def get_active_logo_keys(self) -> set[str]:
+        """Return normalized merchant keys whose logos are actively used by this entry."""
+        if self.config_mode == MODE_STORE:
+            return {normalize_merchant_key(s) for s in self.selected_stores if s}
+        keys = set(self._active_logo_keys)
+        for inc in self.included_merchants:
+            if inc:
+                keys.add(normalize_merchant_key(inc))
+        return keys
+
+    async def _run_routine_logo_cleanup(self) -> None:
+        """Prune unused store logos on disk and stale entries in the proxy cache."""
+        if not self.cleanup_unused_logos:
+            return
+
+        domain_data = self.hass.data.get(DOMAIN, {})
+        all_active_keys: set[str] = set(self.get_active_logo_keys())
+        valid_urls: set[str] = set(self._deal_images.values()) | set(self._store_logos.values())
+
+        for value in domain_data.values():
+            if isinstance(value, FlippDataUpdateCoordinator) and value is not self:
+                all_active_keys.update(value.get_active_logo_keys())
+                valid_urls.update(value._deal_images.values())
+                valid_urls.update(value._store_logos.values())
+
+        await async_cleanup_unused_store_logos(self.hass, all_active_keys)
+
+        proxy_view = domain_data.get("image_proxy_view")
+        if proxy_view is not None and hasattr(proxy_view, "prune_cache"):
+            proxy_view.prune_cache(valid_urls)
+
+    async def _async_update_store_mode(self) -> dict[str, Any]:
+        """Fetch structured deals for every selected store (always present even if empty)."""
+        selected_map = {
+            normalize_merchant_key(name): name for name in self.selected_stores if name
+        }
+        deals_by_store: dict[str, list[dict[str, Any]]] = {
+            key: [] for key in selected_map
+        }
+        store_deals_by_keyword: dict[str, dict[str, list[dict[str, Any]]]] = {
+            key: {kw: [] for kw in self.watched_items} for key in selected_map
+        }
+        store_info: dict[str, dict[str, Any]] = {
+            key: {
+                "name": name,
+                "key": key,
+                "available_nearby": False,
+                "flyer_ids": [],
+            }
+            for key, name in selected_map.items()
+        }
+
+        flyers = await self.api.async_get_flyers_data()
+        store_logos: dict[str, str] = {}
+        for flyer in flyers:
+            merchant = (flyer.get("merchant") or "").strip()
+            if not merchant:
+                continue
+            matched_key = _match_selected_store(merchant, selected_map)
+            if not matched_key:
+                continue
+            info = store_info[matched_key]
+            info["available_nearby"] = True
+            flyer_id = flyer.get("id")
+            if flyer_id and flyer_id not in info["flyer_ids"]:
+                info["flyer_ids"].append(flyer_id)
+            logo_url = flyer.get("merchant_logo")
+            if logo_url and matched_key not in store_logos:
+                if logo_url.startswith("http://"):
+                    logo_url = "https://" + logo_url[len("http://"):]
+                store_logos[matched_key] = logo_url
+
+        all_unique_deals: list[FlippDeal] = []
+        seen_deal_ids: set[int] = set()
+        seen_per_store: dict[str, set[int]] = {key: set() for key in selected_map}
+
+        if self.watched_items:
+            try:
+                results_by_kw = await self.api.async_get_watched_deals(self.watched_items)
+            except FlippApiError as err:
+                raise UpdateFailed(f"Error communicating with Flipp API: {err}") from err
+            except Exception as err:
+                raise UpdateFailed(f"Unexpected error updating Flipp data: {err}") from err
+
+            for kw, deals in results_by_kw.items():
+                for deal in deals:
+                    matched_key = _match_selected_store(deal.merchant, selected_map)
+                    if not matched_key:
+                        continue
+                    deal_dict = deal.to_dict()
+                    store_deals_by_keyword[matched_key][kw].append(deal_dict)
+                    if deal.id not in seen_per_store[matched_key]:
+                        seen_per_store[matched_key].add(deal.id)
+                        deals_by_store[matched_key].append(deal_dict)
+                    if deal.id not in seen_deal_ids:
+                        seen_deal_ids.add(deal.id)
+                        all_unique_deals.append(deal)
+        else:
+            for key, info in store_info.items():
+                store_name = info["name"]
+                for flyer_id in info["flyer_ids"]:
+                    items = await self.api.async_get_flyer_items(flyer_id, store_name)
+                    for deal in items:
+                        if deal.id and deal.id in seen_per_store[key]:
+                            continue
+                        if deal.id:
+                            seen_per_store[key].add(deal.id)
+                        deals_by_store[key].append(deal.to_dict())
+                        if not deal.id or deal.id not in seen_deal_ids:
+                            if deal.id:
+                                seen_deal_ids.add(deal.id)
+                            all_unique_deals.append(deal)
+
+        self._deal_images = {
+            str(deal.id): deal.image_url
+            for deal in all_unique_deals
+            if deal.id and deal.image_url
+        }
+        self._store_logos = store_logos
+        self._active_logo_keys = set(selected_map.keys())
+
+        await self._run_routine_logo_cleanup()
+
+        all_unique_deals.sort(key=lambda d: (d.merchant.lower(), d.name.lower()))
+        return {
+            "config_mode": MODE_STORE,
+            "all_deals": [deal.to_dict() for deal in all_unique_deals],
+            "deals_by_store": deals_by_store,
+            "store_deals_by_keyword": store_deals_by_keyword,
+            "store_info": store_info,
+            "deals_by_keyword": {},
+            "lowest_deals": {},
+            "total_count": len(all_unique_deals),
+            "selected_stores": self.selected_stores,
+            "excluded_merchants": self.excluded_merchants,
+            "included_merchants": self.included_merchants,
+            "last_update": dt_util.utcnow().isoformat(),
+        }
+
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch data from Flipp API."""
+        if self.config_mode == MODE_STORE:
+            return await self._async_update_store_mode()
+
         if not self.watched_items:
             _LOGGER.debug("No watched items configured for Flipp coordinator")
+            self._deal_images = {}
+            self._store_logos = {}
+            self._active_logo_keys = set()
+            await self._run_routine_logo_cleanup()
             return {
+                "config_mode": self.config_mode,
                 "all_deals": [],
                 "deals_by_keyword": {},
+                "deals_by_store": {},
                 "lowest_deals": {},
                 "total_count": 0,
                 "excluded_merchants": self.excluded_merchants,
+                "included_merchants": self.included_merchants,
                 "last_update": dt_util.utcnow().isoformat(),
             }
 
@@ -95,7 +268,6 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         lowest_deals_dict: dict[str, dict[str, Any] | None] = {}
 
         for kw, deals in results_by_kw.items():
-            # Filter out excluded merchants (e.g. No Frills)
             allowed_deals = [d for d in deals if self._is_merchant_allowed(d.merchant)]
 
             deals_by_keyword_dict[kw] = [deal.to_dict() for deal in allowed_deals]
@@ -104,11 +276,9 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     seen_deal_ids.add(deal.id)
                     all_unique_deals.append(deal)
 
-            # Find lowest price among allowed deals for this keyword
             priced_deals = [d for d in allowed_deals if d.raw_price is not None]
             if priced_deals:
                 lowest_deal = min(priced_deals, key=lambda d: d.raw_price)
-                # Resolve store coordinates for the lowest priced deal
                 if lowest_deal.flyer_id:
                     store = await self.api.async_get_store_for_flyer(lowest_deal.flyer_id)
                     lowest_deal.store = store
@@ -116,7 +286,6 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 lowest_deals_dict[kw] = None
 
-        # Refresh image lookup maps for local image proxy (only active deals & needed stores)
         self._deal_images = {
             str(deal.id): deal.image_url
             for deal in all_unique_deals
@@ -129,13 +298,19 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if deal.merchant
         }
         self._store_logos = await self.api.async_get_merchant_logos(needed_merchants)
+        self._active_logo_keys = {
+            normalize_merchant_key(m) for m in needed_merchants if m
+        }
 
-        # Sort all deals alphabetically by merchant then product name
+        await self._run_routine_logo_cleanup()
+
         all_unique_deals.sort(key=lambda d: (d.merchant.lower(), d.name.lower()))
 
         return {
+            "config_mode": self.config_mode,
             "all_deals": [deal.to_dict() for deal in all_unique_deals],
             "deals_by_keyword": deals_by_keyword_dict,
+            "deals_by_store": {},
             "lowest_deals": lowest_deals_dict,
             "total_count": len(all_unique_deals),
             "excluded_merchants": self.excluded_merchants,

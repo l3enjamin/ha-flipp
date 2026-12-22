@@ -12,7 +12,8 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import DOMAIN
+from .const import DOMAIN, MAX_LOGO_BYTES
+from .logo_manager import LogoValidationError, async_save_store_logo
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,6 +43,20 @@ class FlippImageProxyView(HomeAssistantView):
         """Initialize the Flipp image proxy view."""
         self.hass = hass
         self._cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+
+    def prune_cache(self, valid_urls: set[str]) -> int:
+        """Remove cached entries whose URLs are no longer active."""
+        stale_keys = [url for url in self._cache if url not in valid_urls]
+        for key in stale_keys:
+            self._cache.pop(key, None)
+        if stale_keys:
+            _LOGGER.debug("Pruned %d stale entries from Flipp image proxy cache", len(stale_keys))
+        return len(stale_keys)
+
+    def invalidate_url(self, target_url: str | None) -> None:
+        """Invalidate a single cached upstream URL."""
+        if target_url:
+            self._cache.pop(target_url, None)
 
     def _get_target_url(
         self,
@@ -186,3 +201,77 @@ class FlippImageProxyView(HomeAssistantView):
                 content_type=resp.content_type,
             )
         return resp
+
+
+class FlippLogoUploadView(HomeAssistantView):
+    """Authenticated endpoint for uploading custom PNG or SVG store logos."""
+
+    url = "/api/flipp/upload_logo/{merchant_key}"
+    name = "api:flipp:upload_logo"
+    requires_auth = True
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        """Initialize the logo upload view."""
+        self.hass = hass
+
+    async def post(self, request: web.Request, merchant_key: str) -> web.Response:
+        """Accept multipart file or raw image/png / image/svg+xml body."""
+        content_type = request.headers.get("Content-Type", "")
+        filename: str | None = None
+        data = b""
+
+        try:
+            if content_type.startswith("multipart/"):
+                reader = await request.multipart()
+                field = await reader.next()
+                if field is None:
+                    return web.json_response({"error": "No file field provided"}, status=400)
+                filename = field.filename
+                content_type = field.headers.get("Content-Type", "")
+                chunks: list[bytes] = []
+                total = 0
+                while True:
+                    chunk = await field.read_chunk(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_LOGO_BYTES:
+                        return web.json_response({"error": "Logo exceeds 2 MB limit"}, status=413)
+                    chunks.append(chunk)
+                data = b"".join(chunks)
+            else:
+                data = await request.read()
+        except Exception as err:
+            _LOGGER.warning("Failed reading uploaded logo for %s: %s", merchant_key, err)
+            return web.json_response({"error": "Failed to read upload body"}, status=400)
+
+        try:
+            saved_path, normalized_key = await async_save_store_logo(
+                self.hass,
+                merchant_key,
+                data,
+                filename=filename,
+                content_type=content_type,
+            )
+        except LogoValidationError as err:
+            return web.json_response({"error": str(err)}, status=400)
+
+        # Invalidate cached upstream logo and refresh coordinators so entity_picture updates
+        domain_data = self.hass.data.get(DOMAIN, {})
+        proxy_view = domain_data.get("image_proxy_view")
+        for value in domain_data.values():
+            if hasattr(value, "get_store_logo_url"):
+                upstream_url = value.get_store_logo_url(normalized_key)
+                if proxy_view is not None and hasattr(proxy_view, "invalidate_url"):
+                    proxy_view.invalidate_url(upstream_url)
+            if hasattr(value, "async_set_updated_data") and getattr(value, "data", None) is not None:
+                value.async_update_listeners()
+
+        return web.json_response(
+            {
+                "status": "ok",
+                "merchant_key": normalized_key,
+                "filename": saved_path.name,
+                "url": f"/local/stores/{saved_path.name}",
+            }
+        )

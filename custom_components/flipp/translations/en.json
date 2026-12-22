@@ -3,19 +3,36 @@
     "step": {
       "user": {
         "title": "Configure Flipp Grocery Deals",
-        "description": "Enter your postal code and the keywords of the grocery items you want to watch.",
+        "description": "Enter your postal code and choose between Keyword Watchlist Mode or Store Mode (where selected store entities are always shown).",
         "data": {
           "postal_code": "Postal / Zip Code (e.g. V5H0C1)",
+          "config_mode": "Configuration Mode",
+          "scan_interval": "Update Interval (Hours)",
+          "cleanup_unused_logos": "Automatically clean up unused store logos"
+        }
+      },
+      "keyword": {
+        "title": "Keyword Watchlist Mode",
+        "description": "Enter the grocery item keywords you want to track and optional store filters.",
+        "data": {
           "watched_items": "Watched Items (comma-separated, e.g. milk, eggs, butter, salmon)",
-          "excluded_merchants": "Excluded Stores (comma-separated, e.g. No Frills)",
-          "included_merchants": "Allowed Stores Only (optional comma-separated, leave blank for all)",
-          "scan_interval": "Update Interval (Hours)"
+          "excluded_merchants": "Excluded Stores",
+          "included_merchants": "Allowed Stores Only (optional, leave blank for all)"
+        }
+      },
+      "store": {
+        "title": "Store Mode",
+        "description": "Select the stores to always expose as entities. Available deals are listed in a structured format even when there are no current deals.",
+        "data": {
+          "selected_stores": "Selected Stores",
+          "watched_items": "Optional Keyword Filter (comma-separated, leave blank for all flyer deals)"
         }
       }
     },
     "error": {
       "invalid_postal_code": "Postal code cannot be empty.",
       "empty_watched_items": "Please enter at least one watched item keyword.",
+      "empty_selected_stores": "Please select at least one store.",
       "cannot_connect": "Failed to connect to the Flipp API. Please check your internet connection.",
       "invalid_response": "Received an unexpected response from Flipp.",
       "unknown": "An unexpected error occurred."
@@ -27,18 +44,46 @@
   "options": {
     "step": {
       "init": {
-        "title": "Flipp Watchlist Options",
-        "description": "Update watched items, filter out unwanted stores, or adjust update frequency.",
+        "title": "Flipp Options",
+        "menu_options": {
+          "settings": "Configure mode, stores & watched items",
+          "upload_logo": "Upload custom store logo (PNG or SVG)",
+          "cleanup_logos": "Clean up unused store logos now"
+        }
+      },
+      "settings": {
+        "title": "Flipp Settings",
+        "description": "Switch between Keyword Watchlist Mode and Store Mode, manage selected stores or watched keywords, and configure automatic logo cleanup.",
         "data": {
-          "watched_items": "Watched Items (comma-separated)",
-          "excluded_merchants": "Excluded Stores (select stores to filter out)",
-          "included_merchants": "Allowed Stores Only (optional, select stores to include or leave blank for all)",
-          "scan_interval": "Update Interval (Hours)"
+          "config_mode": "Configuration Mode",
+          "selected_stores": "Selected Stores (used in Store Mode)",
+          "watched_items": "Watched Items (comma-separated; optional filter in Store Mode)",
+          "excluded_merchants": "Excluded Stores (Keyword Mode)",
+          "included_merchants": "Allowed Stores Only (Keyword Mode)",
+          "scan_interval": "Update Interval (Hours)",
+          "cleanup_unused_logos": "Automatically clean up unused store logos"
+        }
+      },
+      "upload_logo": {
+        "title": "Upload Custom Store Logo",
+        "description": "Upload a PNG or SVG logo (max 2 MB) to replace an overly wide or poorly proportioned Flipp store logo.",
+        "data": {
+          "store_name": "Store",
+          "logo_file": "Logo File (PNG or SVG)"
         }
       }
     },
     "error": {
-      "empty_watched_items": "Please enter at least one watched item keyword."
+      "empty_watched_items": "Please enter at least one watched item keyword.",
+      "empty_selected_stores": "Please select at least one store in Store Mode.",
+      "invalid_store_name": "Please select or enter a valid store name.",
+      "missing_logo_file": "Please upload a PNG or SVG logo file.",
+      "invalid_logo": "Invalid logo file. Only safe PNG or SVG files up to 2 MB are supported.",
+      "upload_failed": "Failed to save the uploaded logo."
+    },
+    "abort": {
+      "logo_uploaded": "Store logo uploaded successfully and applied.",
+      "logos_cleaned": "Cleaned up {count} unused store logo file(s)."
     }
   },
   "entity": {

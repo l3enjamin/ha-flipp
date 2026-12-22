@@ -180,9 +180,15 @@ class FlippApiClient:
             _LOGGER.warning("Could not fetch flyer data for %s: %s", self.postal_code, err)
         return []
 
-    async def async_get_available_merchants(self) -> list[str]:
+    async def async_get_available_merchants(
+        self, force_refresh: bool = False
+    ) -> list[str]:
         """Retrieve list of unique merchants/stores available in this postal code."""
-        if hasattr(self, "_available_merchants_cache") and self._available_merchants_cache:
+        if (
+            not force_refresh
+            and hasattr(self, "_available_merchants_cache")
+            and self._available_merchants_cache
+        ):
             return self._available_merchants_cache
 
         flyers = await self._async_fetch_flyers_data()
@@ -196,6 +202,90 @@ class FlippApiClient:
             self._available_merchants_cache = sorted_merchants
             return sorted_merchants
         return []
+
+    async def async_get_flyers_data(self) -> list[dict[str, Any]]:
+        """Public wrapper to fetch raw flyer metadata list for this postal code."""
+        return await self._async_fetch_flyers_data()
+
+    async def async_get_flyer_items(
+        self, flyer_id: int, merchant_name: str
+    ) -> list[FlippDeal]:
+        """Fetch all active items in a specific flyer for store mode."""
+        if not flyer_id:
+            return []
+
+        url = FLYER_ITEMS_URL.format(flyer_id=flyer_id)
+        params = {
+            "locale": "en",
+            "postal_code": self.postal_code,
+            "sid": self._generate_sid(),
+        }
+        try:
+            async with self._session.get(
+                url,
+                params=params,
+                headers=self._headers,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status != 200:
+                    _LOGGER.warning(
+                        "Flipp flyer items API returned status %s for flyer %s",
+                        resp.status,
+                        flyer_id,
+                    )
+                    return []
+                items = await resp.json()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+            _LOGGER.warning(
+                "Connection error fetching flyer items for flyer %s: %s",
+                flyer_id,
+                err,
+            )
+            return []
+
+        if not isinstance(items, list):
+            return []
+
+        deals: list[FlippDeal] = []
+        for item in items:
+            raw_price = item.get("current_price") or item.get("price")
+            pre_price = item.get("pre_price_text")
+
+            if raw_price is not None:
+                try:
+                    price_val = float(raw_price)
+                    formatted_price = f"${price_val:.2f}"
+                    parsed_raw: float | None = price_val
+                except (ValueError, TypeError):
+                    formatted_price = str(raw_price)
+                    parsed_raw = None
+            else:
+                formatted_price = "Sale"
+                parsed_raw = None
+
+            display_price = f"{pre_price} {formatted_price}" if pre_price else formatted_price
+            image_url = (
+                item.get("cutout_image_url")
+                or item.get("clean_image_url")
+                or item.get("clipping_image_url")
+            )
+            deals.append(
+                FlippDeal(
+                    id=item.get("id") or item.get("flyer_item_id") or 0,
+                    name=item.get("name") or "Unknown Product",
+                    merchant=merchant_name or item.get("merchant_name") or "Unknown Store",
+                    price=display_price,
+                    raw_price=parsed_raw,
+                    pre_price=pre_price,
+                    valid_from=item.get("valid_from") or "",
+                    valid_to=item.get("valid_to") or "",
+                    image_url=image_url,
+                    flyer_id=flyer_id,
+                    keyword="",
+                )
+            )
+
+        return deals
 
     async def async_get_merchant_logos(self, needed_merchants: set[str]) -> dict[str, str]:
         """Retrieve logo URLs only for the specified needed merchant names."""

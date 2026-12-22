@@ -1,5 +1,6 @@
 """Sensor platform for the Flipp integration."""
-import os
+from __future__ import annotations
+
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity
@@ -10,14 +11,24 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    ATTR_AVAILABLE_NEARBY,
+    ATTR_CONFIG_MODE,
+    ATTR_DEAL_COUNT,
     ATTR_DEALS,
+    ATTR_HAS_DEALS,
     ATTR_KEYWORD,
     ATTR_POSTAL_CODE,
+    ATTR_SELECTED_STORES,
+    ATTR_STORE_KEY,
+    ATTR_STORE_LOGO,
+    ATTR_STORE_NAME,
     ATTR_WATCHED_KEYWORDS,
     DOMAIN,
+    MODE_STORE,
     normalize_merchant_key,
 )
 from .coordinator import FlippDataUpdateCoordinator
+from .logo_manager import find_local_store_logo, get_logos_dir
 
 
 def get_store_logo_url(
@@ -25,14 +36,13 @@ def get_store_logo_url(
     merchant_name: str | None,
     coordinator: FlippDataUpdateCoordinator | None = None,
 ) -> str | None:
-    """Return local or lazily proxied store banner URL for a merchant if available."""
+    """Return local (uploaded PNG/SVG or cached) or proxied store banner URL."""
     if not merchant_name:
         return None
+    local_url = find_local_store_logo(get_logos_dir(hass), merchant_name)
+    if local_url:
+        return local_url
     key = normalize_merchant_key(merchant_name)
-    for ext in (".png", ".jpg", ".svg"):
-        rel_path = f"stores/{key}{ext}"
-        if os.path.exists(hass.config.path("www", rel_path)):
-            return f"/local/{rel_path}"
     if coordinator and coordinator.get_store_logo_url(key):
         return f"/api/flipp/store_logo/{key}"
     return None
@@ -50,8 +60,12 @@ async def async_setup_entry(
         FlippTotalDealsSensor(coordinator, entry),
     ]
 
-    for keyword in coordinator.watched_items:
-        entities.append(FlippKeywordSensor(coordinator, entry, keyword))
+    if coordinator.config_mode == MODE_STORE:
+        for store_name in coordinator.selected_stores:
+            entities.append(FlippStoreSensor(coordinator, entry, store_name))
+    else:
+        for keyword in coordinator.watched_items:
+            entities.append(FlippKeywordSensor(coordinator, entry, keyword))
 
     async_add_entities(entities)
 
@@ -108,13 +122,76 @@ class FlippTotalDealsSensor(FlippBaseEntity):
             return {}
 
         return {
+            ATTR_CONFIG_MODE: self.coordinator.config_mode,
             ATTR_POSTAL_CODE: self.coordinator.postal_code,
             ATTR_WATCHED_KEYWORDS: self.coordinator.watched_items,
+            ATTR_SELECTED_STORES: self.coordinator.selected_stores,
             "excluded_merchants": self.coordinator.excluded_merchants,
             "included_merchants": self.coordinator.included_merchants,
             ATTR_DEALS: self.coordinator.data.get("all_deals", []),
             "last_updated": self.coordinator.data.get("last_update"),
         }
+
+
+class FlippStoreSensor(FlippBaseEntity):
+    """Sensor for a selected store, always shown with structured deals even when empty."""
+
+    _attr_icon = "mdi:store-outline"
+
+    def __init__(
+        self,
+        coordinator: FlippDataUpdateCoordinator,
+        entry: ConfigEntry,
+        store_name: str,
+    ) -> None:
+        """Initialize the store sensor."""
+        super().__init__(coordinator, entry)
+        self.store_name = store_name
+        self.store_key = normalize_merchant_key(store_name)
+        self._attr_unique_id = f"{entry.entry_id}_store_{self.store_key}"
+        self._attr_name = f"Store: {store_name}"
+
+    def _get_store_deals(self) -> list[dict[str, Any]]:
+        if not self.coordinator.data:
+            return []
+        return self.coordinator.data.get("deals_by_store", {}).get(self.store_key, [])
+
+    @property
+    def native_value(self) -> int:
+        """Return number of active deals for this store (0 if none)."""
+        return len(self._get_store_deals())
+
+    @property
+    def entity_picture(self) -> str | None:
+        """Return uploaded local or proxied store logo."""
+        return get_store_logo_url(self.hass, self.store_name, self.coordinator)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return structured deals payload regardless of whether deals exist."""
+        deals = self._get_store_deals()
+        data = self.coordinator.data or {}
+        info = data.get("store_info", {}).get(self.store_key, {})
+        logo = get_store_logo_url(self.hass, self.store_name, self.coordinator)
+
+        attrs: dict[str, Any] = {
+            ATTR_STORE_NAME: self.store_name,
+            ATTR_STORE_KEY: self.store_key,
+            ATTR_AVAILABLE_NEARBY: bool(info.get("available_nearby", False)),
+            ATTR_DEAL_COUNT: len(deals),
+            ATTR_HAS_DEALS: bool(deals),
+            ATTR_DEALS: deals,
+            "flyer_ids": info.get("flyer_ids", []),
+            "last_updated": data.get("last_update"),
+        }
+        if logo:
+            attrs[ATTR_STORE_LOGO] = logo
+        if self.coordinator.watched_items:
+            attrs["deals_by_keyword"] = data.get("store_deals_by_keyword", {}).get(
+                self.store_key,
+                {kw: [] for kw in self.coordinator.watched_items},
+            )
+        return attrs
 
 
 class FlippKeywordSensor(FlippBaseEntity):
@@ -152,7 +229,6 @@ class FlippKeywordSensor(FlippBaseEntity):
             logo = get_store_logo_url(self.hass, lowest_deal["merchant"], self.coordinator)
             if logo:
                 return logo
-        # Fallback to product image if no store logo found
         if lowest_deal and lowest_deal.get("image_url"):
             if lowest_deal.get("id"):
                 return f"/api/flipp/image/{lowest_deal['id']}"
@@ -191,11 +267,10 @@ class FlippKeywordSensor(FlippBaseEntity):
 
             logo = get_store_logo_url(self.hass, lowest_deal.get("merchant"), self.coordinator)
             if logo:
-                attrs["store_logo"] = logo
+                attrs[ATTR_STORE_LOGO] = logo
 
             store = lowest_deal.get("store")
             if store and store.get("lat") is not None and store.get("lon") is not None:
-                # Native Home Assistant Map card attributes
                 attrs["latitude"] = store["lat"]
                 attrs["longitude"] = store["lon"]
                 attrs["store_name"] = store.get("name")
