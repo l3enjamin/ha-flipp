@@ -5,6 +5,10 @@
     "@l3enjamin"
   ],
   "config_flow": true,
+  "dependencies": [
+    "file_upload",
+    "http"
+  ],
   "documentation": "https://github.com/l3enjamin/ha-flipp",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
