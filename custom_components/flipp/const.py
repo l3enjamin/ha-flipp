@@ -31,8 +31,11 @@ STORE_LOGOS_SUBDIR: Final = "stores"
 ALLOWED_LOGO_EXTENSIONS: Final = (".png", ".svg", ".jpg")
 UPLOADABLE_LOGO_EXTENSIONS: Final = (".png", ".svg")
 MAX_LOGO_BYTES: Final = 2 * 1024 * 1024  # 2 MB
+MAX_ATTR_DEALS: Final = 50
 
 ATTR_DEALS: Final = "deals"
+ATTR_DEALS_TRUNCATED: Final = "deals_truncated"
+ATTR_TOTAL_DEALS_AVAILABLE: Final = "total_deals_available"
 ATTR_KEYWORD: Final = "keyword"
 ATTR_MERCHANT: Final = "merchant"
 ATTR_PRICE: Final = "price"

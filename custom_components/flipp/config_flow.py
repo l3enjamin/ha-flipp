@@ -36,6 +36,7 @@ from .const import (
     MODE_KEYWORD,
     MODE_STORE,
 )
+from .image_proxy import async_notify_logo_updated
 from .logo_manager import (
     LogoValidationError,
     async_cleanup_unused_store_logos,
@@ -428,17 +429,7 @@ class FlippOptionsFlowHandler(OptionsFlow):
                     _LOGGER.exception("Failed uploading store logo for %s: %s", store_name, err)
                     errors["base"] = "upload_failed"
                 else:
-                    domain_data = self.hass.data.get(DOMAIN, {})
-                    proxy_view = domain_data.get("image_proxy_view")
-                    for value in domain_data.values():
-                        if hasattr(value, "get_store_logo_url"):
-                            upstream = value.get_store_logo_url(normalized_key)
-                            if proxy_view is not None and hasattr(proxy_view, "invalidate_url"):
-                                proxy_view.invalidate_url(upstream)
-                        if hasattr(value, "async_update_listeners") and getattr(
-                            value, "data", None
-                        ) is not None:
-                            value.async_update_listeners()
+                    await async_notify_logo_updated(self.hass, normalized_key)
                     return self.async_abort(reason="logo_uploaded")
 
         schema = vol.Schema(
@@ -474,6 +465,7 @@ class FlippOptionsFlowHandler(OptionsFlow):
                 valid_urls.update(getattr(value, "_store_logos", {}).values())
 
         removed = await async_cleanup_unused_store_logos(self.hass, active_keys)
+        await async_notify_logo_updated(self.hass)
         proxy_view = domain_data.get("image_proxy_view")
         if proxy_view is not None and hasattr(proxy_view, "prune_cache"):
             proxy_view.prune_cache(valid_urls)

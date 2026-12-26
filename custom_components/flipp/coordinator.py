@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -18,13 +19,16 @@ from .const import (
     MODE_STORE,
     normalize_merchant_key,
 )
-from .logo_manager import async_cleanup_unused_store_logos
+from .logo_manager import (
+    async_cleanup_unused_store_logos,
+    async_resolve_local_store_logos,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def _match_selected_store(merchant_name: str, selected_map: dict[str, str]) -> str | None:
-    """Return canonical selected store key if merchant_name matches a selected store."""
+    """Return canonical selected store key using exact key match then whole-word match."""
     if not merchant_name:
         return None
     key = normalize_merchant_key(merchant_name)
@@ -32,7 +36,10 @@ def _match_selected_store(merchant_name: str, selected_map: dict[str, str]) -> s
         return key
     m_lower = merchant_name.lower().strip()
     for sel_key, sel_name in selected_map.items():
-        if sel_name.lower().strip() in m_lower or m_lower in sel_name.lower().strip():
+        sel_lower = sel_name.lower().strip()
+        if not sel_lower:
+            continue
+        if re.search(rf"\b{re.escape(sel_lower)}\b", m_lower):
             return sel_key
     return None
 
@@ -71,6 +78,7 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.postal_code = api.postal_code
         self._deal_images: dict[str, str] = {}
         self._store_logos: dict[str, str] = {}
+        self._local_logos: dict[str, str] = {}
         self._active_logo_keys: set[str] = set()
 
         super().__init__(
@@ -103,12 +111,31 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 keys.add(normalize_merchant_key(inc))
         return keys
 
+    async def async_refresh_local_logos(self) -> None:
+        """Scan www/stores once in an executor and cache resolved local logo URLs."""
+        self._local_logos = await async_resolve_local_store_logos(self.hass)
+
     async def _run_routine_logo_cleanup(self) -> None:
-        """Prune unused store logos on disk and stale entries in the proxy cache."""
+        """Prune unused non-custom store logos once all enabled entries are loaded."""
         if not self.cleanup_unused_logos:
+            await self.async_refresh_local_logos()
             return
 
         domain_data = self.hass.data.get(DOMAIN, {})
+        # Avoid deleting logos belonging to sibling entries that have not loaded yet
+        enabled_entries = [
+            e
+            for e in self.hass.config_entries.async_entries(DOMAIN)
+            if not e.disabled_by
+        ]
+        if any(e.entry_id not in domain_data for e in enabled_entries):
+            _LOGGER.debug(
+                "Skipping routine Flipp logo cleanup until all %d entries are loaded",
+                len(enabled_entries),
+            )
+            await self.async_refresh_local_logos()
+            return
+
         all_active_keys: set[str] = set(self.get_active_logo_keys())
         valid_urls: set[str] = set(self._deal_images.values()) | set(self._store_logos.values())
 
@@ -118,7 +145,8 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 valid_urls.update(value._deal_images.values())
                 valid_urls.update(value._store_logos.values())
 
-        await async_cleanup_unused_store_logos(self.hass, all_active_keys)
+        await async_cleanup_unused_store_logos(self.hass, all_active_keys, protect_custom=True)
+        await self.async_refresh_local_logos()
 
         proxy_view = domain_data.get("image_proxy_view")
         if proxy_view is not None and hasattr(proxy_view, "prune_cache"):
@@ -321,6 +349,13 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def get_image_url(self, deal_id: str | int) -> str | None:
         """Get upstream image URL for a given deal ID."""
         return self._deal_images.get(str(deal_id))
+
+    def get_local_logo_url(self, merchant_name_or_key: str) -> str | None:
+        """Get cached local logo URL for a merchant without event-loop disk I/O."""
+        if not merchant_name_or_key:
+            return None
+        key = normalize_merchant_key(merchant_name_or_key)
+        return self._local_logos.get(key)
 
     def get_store_logo_url(self, merchant_name_or_key: str) -> str | None:
         """Get upstream store banner URL for a needed merchant."""

@@ -9,8 +9,8 @@ A Home Assistant custom integration that watches weekly grocery and retail flyer
 - **Two Configuration Modes**:
   - **Keyword Watchlist Mode (`keyword`)**: Tracks watched item keywords across nearby stores (with merchant allowlist/blocklist filters) and creates a sensor per keyword highlighting the lowest-priced deal.
   - **Store Mode (`store`)**: Creates a dedicated `FlippStoreSensor` entity for **every selected store**, always visible whether or not there are current deals. Deals are listed in a structured `deals` array (`[]` when empty), with optional keyword filtering.
-- **Custom Store Logo Uploads (PNG / SVG)**: Upload replacement PNG or SVG logos directly in the integration **Options → Upload custom store logo** flow (or via authenticated `POST /api/flipp/upload_logo/{merchant_key}`) when upstream Flipp logos have awkward dimensions.
-- **Automatic Unused Logo Cleanup**: Routinely removes unused store logos from `www/stores/` (stores no longer nearby or no longer selected across all Flipp entries) and prunes stale entries from the in-memory image proxy cache. Can also be triggered manually via **Options → Clean up unused store logos now**.
+- **Custom Store Logo Uploads (PNG / SVG)**: Upload replacement PNG or SVG logos directly in the integration **Options → Upload custom store logo** flow (or via admin-only `POST /api/flipp/upload_logo/{merchant_key}` with a streaming 2 MB limit) when upstream Flipp logos have awkward dimensions.
+- **Automatic Unused Logo Cleanup**: Routinely removes unused non-custom store logos from `www/stores/` once all enabled Flipp entries are loaded (custom-uploaded logos are protected in `.custom_logos.json`), and prunes stale entries from the in-memory image proxy cache. Can also be triggered manually via **Options → Clean up unused store logos now**.
 - **CORS-Safe Image Proxy**: Registers a local `HomeAssistantView` (`/api/flipp/image/{deal_id}`, `/api/flipp/image_proxy`, and `/api/flipp/store_logo/{merchant_key}`) with an in-memory LRU cache so flyer images and store logos render cleanly in dashboards and map cards without external CDN CORS issues.
 
 ## Installation (HACS)

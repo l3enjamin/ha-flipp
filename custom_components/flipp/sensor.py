@@ -15,6 +15,7 @@ from .const import (
     ATTR_CONFIG_MODE,
     ATTR_DEAL_COUNT,
     ATTR_DEALS,
+    ATTR_DEALS_TRUNCATED,
     ATTR_HAS_DEALS,
     ATTR_KEYWORD,
     ATTR_POSTAL_CODE,
@@ -22,13 +23,35 @@ from .const import (
     ATTR_STORE_KEY,
     ATTR_STORE_LOGO,
     ATTR_STORE_NAME,
+    ATTR_TOTAL_DEALS_AVAILABLE,
     ATTR_WATCHED_KEYWORDS,
     DOMAIN,
+    MAX_ATTR_DEALS,
     MODE_STORE,
     normalize_merchant_key,
 )
 from .coordinator import FlippDataUpdateCoordinator
-from .logo_manager import find_local_store_logo, get_logos_dir
+
+
+_COMPACT_DEAL_FIELDS = (
+    "id",
+    "name",
+    "merchant",
+    "price",
+    "raw_price",
+    "valid_to",
+    "proxy_image_url",
+)
+
+
+def _compact_deals(deals: list[dict[str, Any]], limit: int = MAX_ATTR_DEALS) -> tuple[list[dict[str, Any]], bool]:
+    """Trim deal dicts to recorder-safe fields and cap list length."""
+    truncated = len(deals) > limit
+    compact = [
+        {field: deal.get(field) for field in _COMPACT_DEAL_FIELDS if field in deal}
+        for deal in deals[:limit]
+    ]
+    return compact, truncated
 
 
 def get_store_logo_url(
@@ -36,14 +59,15 @@ def get_store_logo_url(
     merchant_name: str | None,
     coordinator: FlippDataUpdateCoordinator | None = None,
 ) -> str | None:
-    """Return local (uploaded PNG/SVG or cached) or proxied store banner URL."""
-    if not merchant_name:
+    """Return cached local (uploaded PNG/SVG or cached) or proxied store banner URL."""
+    del hass  # Logo paths are pre-resolved in the coordinator executor
+    if not merchant_name or coordinator is None:
         return None
-    local_url = find_local_store_logo(get_logos_dir(hass), merchant_name)
+    local_url = coordinator.get_local_logo_url(merchant_name)
     if local_url:
         return local_url
     key = normalize_merchant_key(merchant_name)
-    if coordinator and coordinator.get_store_logo_url(key):
+    if coordinator.get_store_logo_url(key):
         return f"/api/flipp/store_logo/{key}"
     return None
 
@@ -121,6 +145,8 @@ class FlippTotalDealsSensor(FlippBaseEntity):
         if not self.coordinator.data:
             return {}
 
+        all_deals = self.coordinator.data.get("all_deals", [])
+        compact_deals, truncated = _compact_deals(all_deals)
         return {
             ATTR_CONFIG_MODE: self.coordinator.config_mode,
             ATTR_POSTAL_CODE: self.coordinator.postal_code,
@@ -128,7 +154,9 @@ class FlippTotalDealsSensor(FlippBaseEntity):
             ATTR_SELECTED_STORES: self.coordinator.selected_stores,
             "excluded_merchants": self.coordinator.excluded_merchants,
             "included_merchants": self.coordinator.included_merchants,
-            ATTR_DEALS: self.coordinator.data.get("all_deals", []),
+            ATTR_DEALS: compact_deals,
+            ATTR_DEALS_TRUNCATED: truncated,
+            ATTR_TOTAL_DEALS_AVAILABLE: len(all_deals),
             "last_updated": self.coordinator.data.get("last_update"),
         }
 
@@ -174,13 +202,16 @@ class FlippStoreSensor(FlippBaseEntity):
         info = data.get("store_info", {}).get(self.store_key, {})
         logo = get_store_logo_url(self.hass, self.store_name, self.coordinator)
 
+        compact_deals, truncated = _compact_deals(deals)
         attrs: dict[str, Any] = {
             ATTR_STORE_NAME: self.store_name,
             ATTR_STORE_KEY: self.store_key,
             ATTR_AVAILABLE_NEARBY: bool(info.get("available_nearby", False)),
             ATTR_DEAL_COUNT: len(deals),
             ATTR_HAS_DEALS: bool(deals),
-            ATTR_DEALS: deals,
+            ATTR_DEALS: compact_deals,
+            ATTR_DEALS_TRUNCATED: truncated,
+            ATTR_TOTAL_DEALS_AVAILABLE: len(deals),
             "flyer_ids": info.get("flyer_ids", []),
             "last_updated": data.get("last_update"),
         }
