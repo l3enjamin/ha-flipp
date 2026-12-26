@@ -10,16 +10,21 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import FlippApiClient
 from .const import (
+    CONF_CLEANUP_UNUSED_LOGOS,
+    CONF_CONFIG_MODE,
     CONF_EXCLUDED_MERCHANTS,
     CONF_INCLUDED_MERCHANTS,
     CONF_POSTAL_CODE,
     CONF_SCAN_INTERVAL,
+    CONF_SELECTED_STORES,
     CONF_WATCHED_ITEMS,
+    DEFAULT_CLEANUP_UNUSED_LOGOS,
+    DEFAULT_CONFIG_MODE,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
 from .coordinator import FlippDataUpdateCoordinator
-from .image_proxy import FlippImageProxyView
+from .image_proxy import FlippImageProxyView, FlippLogoUploadView
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -30,9 +35,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Flipp from a config entry."""
     postal_code: str = entry.data[CONF_POSTAL_CODE]
 
-    # Support options override if configured via OptionsFlow
+    config_mode: str = entry.options.get(
+        CONF_CONFIG_MODE, entry.data.get(CONF_CONFIG_MODE, DEFAULT_CONFIG_MODE)
+    )
     watched_items: list[str] = entry.options.get(
         CONF_WATCHED_ITEMS, entry.data.get(CONF_WATCHED_ITEMS, [])
+    )
+    selected_stores: list[str] = entry.options.get(
+        CONF_SELECTED_STORES, entry.data.get(CONF_SELECTED_STORES, [])
     )
     excluded_merchants: list[str] = entry.options.get(
         CONF_EXCLUDED_MERCHANTS, entry.data.get(CONF_EXCLUDED_MERCHANTS, [])
@@ -43,6 +53,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     scan_interval: int = entry.options.get(
         CONF_SCAN_INTERVAL, entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     )
+    cleanup_unused_logos: bool = entry.options.get(
+        CONF_CLEANUP_UNUSED_LOGOS,
+        entry.data.get(CONF_CLEANUP_UNUSED_LOGOS, DEFAULT_CLEANUP_UNUSED_LOGOS),
+    )
+
+    domain_data = hass.data.setdefault(DOMAIN, {})
+
+    # Register image proxy & authenticated upload views once across all entries
+    if not domain_data.get("image_proxy_registered"):
+        proxy_view = FlippImageProxyView(hass)
+        hass.http.register_view(proxy_view)
+        hass.http.register_view(FlippLogoUploadView(hass))
+        domain_data["image_proxy_view"] = proxy_view
+        domain_data["image_proxy_registered"] = True
 
     session = async_get_clientsession(hass)
     api = FlippApiClient(session, postal_code)
@@ -53,16 +77,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         excluded_merchants=excluded_merchants,
         included_merchants=included_merchants,
         scan_interval_hours=scan_interval,
+        config_mode=config_mode,
+        selected_stores=selected_stores,
+        cleanup_unused_logos=cleanup_unused_logos,
     )
 
+    domain_data[entry.entry_id] = coordinator
     await coordinator.async_config_entry_first_refresh()
-
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
-
-    # Register image proxy view once across all entries
-    if not hass.data[DOMAIN].get("image_proxy_registered"):
-        hass.http.register_view(FlippImageProxyView(hass))
-        hass.data[DOMAIN]["image_proxy_registered"] = True
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
