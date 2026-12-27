@@ -193,6 +193,14 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     logo_url = "https://" + logo_url[len("http://"):]
                 store_logos[matched_key] = logo_url
 
+        # Resolve nearest store coordinates for each selected store with an active flyer
+        for info in store_info.values():
+            for flyer_id in info["flyer_ids"]:
+                store = await self.api.async_get_store_for_flyer(flyer_id)
+                if store and store.lat is not None and store.lon is not None:
+                    info["store"] = store.to_dict()
+                    break
+
         all_unique_deals: list[FlippDeal] = []
         seen_deal_ids: set[int] = set()
         seen_per_store: dict[str, set[int]] = {key: set() for key in selected_map}

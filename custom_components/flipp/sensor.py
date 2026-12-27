@@ -217,6 +217,13 @@ class FlippStoreSensor(FlippBaseEntity):
         }
         if logo:
             attrs[ATTR_STORE_LOGO] = logo
+        store = info.get("store")
+        if store and store.get("lat") is not None and store.get("lon") is not None:
+            attrs["latitude"] = store["lat"]
+            attrs["longitude"] = store["lon"]
+            attrs["store_address"] = store.get("address")
+            attrs["store_city"] = store.get("city")
+            attrs["store_postal_code"] = store.get("postal_code")
         if self.coordinator.watched_items:
             attrs["deals_by_keyword"] = data.get("store_deals_by_keyword", {}).get(
                 self.store_key,
