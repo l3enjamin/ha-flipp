@@ -22,6 +22,7 @@ from .const import (
     CONF_EXCLUDED_MERCHANTS,
     CONF_INCLUDED_MERCHANTS,
     CONF_POSTAL_CODE,
+    CONF_PREFERRED_STORES,
     CONF_SCAN_INTERVAL,
     CONF_SELECTED_STORES,
     CONF_WATCHED_ITEMS,
@@ -35,6 +36,8 @@ from .const import (
     DOMAIN,
     MODE_KEYWORD,
     MODE_STORE,
+    NEARBY_STORES_LIMIT,
+    normalize_merchant_key,
 )
 from .image_proxy import async_notify_logo_updated
 from .logo_manager import (
@@ -290,10 +293,10 @@ class FlippOptionsFlowHandler(OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show options menu for settings, logo upload, and logo cleanup."""
+        """Show options menu for settings, store locations, logo upload, and cleanup."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["settings", "upload_logo", "cleanup_logos"],
+            menu_options=["settings", "store_locations", "upload_logo", "cleanup_logos"],
         )
 
     async def async_step_settings(
@@ -352,6 +355,9 @@ class FlippOptionsFlowHandler(OptionsFlow):
                         CONF_CONFIG_MODE: config_mode,
                         CONF_WATCHED_ITEMS: watched_items,
                         CONF_SELECTED_STORES: selected_stores,
+                        CONF_PREFERRED_STORES: dict(
+                            self._get_opt(CONF_PREFERRED_STORES, {}) or {}
+                        ),
                         CONF_EXCLUDED_MERCHANTS: excluded_merchants,
                         CONF_INCLUDED_MERCHANTS: included_merchants,
                         CONF_SCAN_INTERVAL: scan_interval,
@@ -387,6 +393,123 @@ class FlippOptionsFlowHandler(OptionsFlow):
             step_id="settings",
             data_schema=schema,
             errors=errors,
+        )
+
+    async def async_step_store_locations(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Select a store to pick its preferred branch from the closest 5 locations."""
+        errors: dict[str, str] = {}
+        entry = self.config_entry
+        postal_code = entry.data.get(CONF_POSTAL_CODE, DEFAULT_POSTAL_CODE)
+        available_merchants = await _fetch_available_merchants(self.hass, postal_code)
+        selected_stores = _parse_string_list(self._get_opt(CONF_SELECTED_STORES, []))
+        included_merchants = _parse_string_list(self._get_opt(CONF_INCLUDED_MERCHANTS, []))
+
+        merchant_options = sorted(
+            set(selected_stores) | set(included_merchants) | set(available_merchants),
+            key=lambda s: s.lower(),
+        )
+
+        if user_input is not None:
+            store_name = (user_input.get("store_name") or "").strip()
+            if not store_name:
+                errors["store_name"] = "invalid_store_name"
+            else:
+                self._location_store_name = store_name
+                return await self.async_step_pick_store_location()
+
+        schema = vol.Schema(
+            {
+                vol.Required("store_name"): _build_merchant_selector(
+                    merchant_options, multiple=False
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="store_locations",
+            data_schema=schema,
+            errors=errors,
+        )
+
+    async def async_step_pick_store_location(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Pick preferred branch among the closest 5 locations for the selected store."""
+        entry = self.config_entry
+        postal_code = entry.data.get(CONF_POSTAL_CODE, DEFAULT_POSTAL_CODE)
+        store_name = getattr(self, "_location_store_name", "")
+        store_key = normalize_merchant_key(store_name)
+        preferred_stores = dict(self._get_opt(CONF_PREFERRED_STORES, {}) or {})
+
+        session = async_get_clientsession(self.hass)
+        client = FlippApiClient(session, postal_code)
+
+        # Find an active flyer ID matching this merchant
+        flyer_id: int | None = None
+        for flyer in await client.async_get_flyers_data():
+            m = (flyer.get("merchant") or "").strip()
+            if normalize_merchant_key(m) == store_key and flyer.get("id"):
+                flyer_id = int(flyer["id"])
+                break
+
+        nearby = (
+            await client.async_get_nearby_stores_for_flyer(
+                flyer_id, limit=NEARBY_STORES_LIMIT
+            )
+            if flyer_id
+            else []
+        )
+
+        if user_input is not None:
+            choice = str(user_input.get("store_id") or "auto")
+            if choice == "auto":
+                preferred_stores.pop(store_key, None)
+            else:
+                preferred_stores[store_key] = int(choice)
+
+            new_options = dict(entry.options)
+            new_options[CONF_PREFERRED_STORES] = preferred_stores
+            return self.async_create_entry(title="", data=new_options)
+
+        if not nearby:
+            return self.async_abort(
+                reason="no_nearby_stores",
+                description_placeholders={"store": store_name},
+            )
+
+        location_options: list[selector.SelectOptionDict] = [
+            selector.SelectOptionDict(
+                value="auto",
+                label="Auto (closest straight-line store)",
+            )
+        ]
+        for store in nearby:
+            parts = [p for p in (store.address, store.city, store.postal_code) if p]
+            label = f"{store.name} — {', '.join(parts)}" if parts else store.name
+            location_options.append(
+                selector.SelectOptionDict(value=str(store.id), label=label)
+            )
+
+        curr_preferred = str(preferred_stores[store_key]) if store_key in preferred_stores else "auto"
+        valid_values = {opt["value"] for opt in location_options}
+        if curr_preferred not in valid_values:
+            curr_preferred = "auto"
+
+        schema = vol.Schema(
+            {
+                vol.Required("store_id", default=curr_preferred): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=location_options,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="pick_store_location",
+            data_schema=schema,
+            description_placeholders={"store": store_name},
         )
 
     async def async_step_upload_logo(

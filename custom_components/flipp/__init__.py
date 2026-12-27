@@ -15,6 +15,7 @@ from .const import (
     CONF_EXCLUDED_MERCHANTS,
     CONF_INCLUDED_MERCHANTS,
     CONF_POSTAL_CODE,
+    CONF_PREFERRED_STORES,
     CONF_SCAN_INTERVAL,
     CONF_SELECTED_STORES,
     CONF_WATCHED_ITEMS,
@@ -43,6 +44,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     selected_stores: list[str] = entry.options.get(
         CONF_SELECTED_STORES, entry.data.get(CONF_SELECTED_STORES, [])
+    )
+    preferred_stores: dict[str, int] = entry.options.get(
+        CONF_PREFERRED_STORES, entry.data.get(CONF_PREFERRED_STORES, {})
     )
     excluded_merchants: list[str] = entry.options.get(
         CONF_EXCLUDED_MERCHANTS, entry.data.get(CONF_EXCLUDED_MERCHANTS, [])
@@ -79,6 +83,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         scan_interval_hours=scan_interval,
         config_mode=config_mode,
         selected_stores=selected_stores,
+        preferred_stores=preferred_stores,
         cleanup_unused_logos=cleanup_unused_logos,
     )
 

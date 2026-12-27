@@ -82,6 +82,8 @@ class FlippApiClient:
         self._session = session
         self.postal_code = postal_code.replace(" ", "").upper()
         self._store_cache: dict[int, FlippStore | None] = {}
+        self._store_detail_cache: dict[int, FlippStore | None] = {}
+        self._nearby_stores_cache: dict[int, list[FlippStore]] = {}
         self._headers = {
             "User-Agent": (
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -96,13 +98,53 @@ class FlippApiClient:
         """Generate arbitrary 16-digit session id for Flipp enterprise API."""
         return str(random.randint(10**15, 10**16 - 1))
 
-    async def async_get_store_for_flyer(self, flyer_id: int) -> FlippStore | None:
-        """Resolve store location and coordinates for a given flyer ID."""
-        if not flyer_id:
+    async def async_get_store_details(self, store_id: int) -> FlippStore | None:
+        """Fetch detailed store location and coordinates for a specific store ID."""
+        if not store_id:
+            return None
+        if store_id in self._store_detail_cache:
+            return self._store_detail_cache[store_id]
+
+        try:
+            detail_url = STORE_DETAILS_URL.format(store_id=store_id)
+            async with self._session.get(
+                detail_url,
+                headers=self._headers,
+                timeout=aiohttp.ClientTimeout(total=10),
+            ) as detail_resp:
+                if detail_resp.status != 200:
+                    self._store_detail_cache[store_id] = None
+                    return None
+
+                data = await detail_resp.json()
+                lat = data.get("lat")
+                lon = data.get("lon")
+                store = FlippStore(
+                    id=store_id,
+                    name=data.get("name") or data.get("merchant_name") or "Unknown Store",
+                    address=data.get("address") or "",
+                    city=data.get("city") or "",
+                    province=data.get("province") or "",
+                    postal_code=data.get("postal_code") or "",
+                    lat=float(lat) if lat is not None else None,
+                    lon=float(lon) if lon is not None else None,
+                )
+                self._store_detail_cache[store_id] = store
+                return store
+        except Exception as err:
+            _LOGGER.debug("Could not fetch store details for store %s: %s", store_id, err)
+            self._store_detail_cache[store_id] = None
             return None
 
-        if flyer_id in self._store_cache:
-            return self._store_cache[flyer_id]
+    async def async_get_nearby_stores_for_flyer(
+        self, flyer_id: int, limit: int = 5
+    ) -> list[FlippStore]:
+        """Return up to `limit` closest store locations for a given flyer ID."""
+        if not flyer_id or limit <= 0:
+            return []
+
+        if flyer_id in self._nearby_stores_cache and len(self._nearby_stores_cache[flyer_id]) >= limit:
+            return self._nearby_stores_cache[flyer_id][:limit]
 
         try:
             nearby_url = STORE_NEARBY_URL.format(flyer_id=flyer_id)
@@ -117,50 +159,47 @@ class FlippApiClient:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as resp:
                 if resp.status != 200:
-                    self._store_cache[flyer_id] = None
-                    return None
+                    return []
 
                 stores_list = await resp.json()
                 if not stores_list or not isinstance(stores_list, list):
-                    self._store_cache[flyer_id] = None
-                    return None
-
-                store_id = stores_list[0].get("id")
-                if not store_id:
-                    self._store_cache[flyer_id] = None
-                    return None
-
-            # Fetch detailed store coordinates from backflipp
-            detail_url = STORE_DETAILS_URL.format(store_id=store_id)
-            async with self._session.get(
-                detail_url,
-                headers=self._headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as detail_resp:
-                if detail_resp.status != 200:
-                    self._store_cache[flyer_id] = None
-                    return None
-
-                data = await detail_resp.json()
-                lat = data.get("lat")
-                lon = data.get("lon")
-
-                store = FlippStore(
-                    id=store_id,
-                    name=data.get("name") or data.get("merchant_name") or "Unknown Store",
-                    address=data.get("address") or "",
-                    city=data.get("city") or "",
-                    province=data.get("province") or "",
-                    postal_code=data.get("postal_code") or "",
-                    lat=float(lat) if lat is not None else None,
-                    lon=float(lon) if lon is not None else None,
-                )
-                self._store_cache[flyer_id] = store
-                return store
+                    return []
         except Exception as err:
-            _LOGGER.debug("Could not resolve store coordinates for flyer %s: %s", flyer_id, err)
-            self._store_cache[flyer_id] = None
+            _LOGGER.debug("Could not fetch nearby stores for flyer %s: %s", flyer_id, err)
+            return []
+
+        results: list[FlippStore] = []
+        for entry in stores_list[:limit]:
+            store_id = entry.get("id") if isinstance(entry, dict) else None
+            if not store_id:
+                continue
+            store = await self.async_get_store_details(int(store_id))
+            if store is not None:
+                results.append(store)
+
+        if results:
+            self._nearby_stores_cache[flyer_id] = results
+        return results
+
+    async def async_get_store_for_flyer(
+        self, flyer_id: int, preferred_store_id: int | None = None
+    ) -> FlippStore | None:
+        """Resolve preferred store location (if set) or closest store for a flyer ID."""
+        if preferred_store_id:
+            preferred = await self.async_get_store_details(int(preferred_store_id))
+            if preferred is not None:
+                return preferred
+
+        if not flyer_id:
             return None
+
+        if flyer_id in self._store_cache:
+            return self._store_cache[flyer_id]
+
+        nearby = await self.async_get_nearby_stores_for_flyer(flyer_id, limit=1)
+        store = nearby[0] if nearby else None
+        self._store_cache[flyer_id] = store
+        return store
 
     async def _async_fetch_flyers_data(self) -> list[dict[str, Any]]:
         """Fetch raw flyer metadata list for this postal code."""

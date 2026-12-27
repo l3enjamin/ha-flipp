@@ -57,6 +57,7 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         scan_interval_hours: int = DEFAULT_SCAN_INTERVAL,
         config_mode: str = DEFAULT_CONFIG_MODE,
         selected_stores: list[str] | None = None,
+        preferred_stores: dict[str, int] | None = None,
         cleanup_unused_logos: bool = DEFAULT_CLEANUP_UNUSED_LOGOS,
     ) -> None:
         """Initialize the coordinator."""
@@ -68,6 +69,11 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.selected_stores = [
             s.strip() for s in (selected_stores or []) if s.strip()
         ]
+        self.preferred_stores: dict[str, int] = {
+            normalize_merchant_key(k): int(v)
+            for k, v in (preferred_stores or {}).items()
+            if k and v
+        }
         self.excluded_merchants = [
             m.strip().lower() for m in (excluded_merchants or []) if m.strip()
         ]
@@ -193,8 +199,17 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     logo_url = "https://" + logo_url[len("http://"):]
                 store_logos[matched_key] = logo_url
 
-        # Resolve nearest store coordinates for each selected store with an active flyer
-        for info in store_info.values():
+        # Resolve preferred (if set) or nearest store coordinates for each selected store
+        for key, info in store_info.items():
+            preferred_id = self.preferred_stores.get(key)
+            if preferred_id:
+                store = await self.api.async_get_store_for_flyer(
+                    info["flyer_ids"][0] if info["flyer_ids"] else 0,
+                    preferred_store_id=preferred_id,
+                )
+                if store and store.lat is not None and store.lon is not None:
+                    info["store"] = store.to_dict()
+                    continue
             for flyer_id in info["flyer_ids"]:
                 store = await self.api.async_get_store_for_flyer(flyer_id)
                 if store and store.lat is not None and store.lon is not None:
@@ -316,7 +331,12 @@ class FlippDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if priced_deals:
                 lowest_deal = min(priced_deals, key=lambda d: d.raw_price)
                 if lowest_deal.flyer_id:
-                    store = await self.api.async_get_store_for_flyer(lowest_deal.flyer_id)
+                    preferred_id = self.preferred_stores.get(
+                        normalize_merchant_key(lowest_deal.merchant)
+                    )
+                    store = await self.api.async_get_store_for_flyer(
+                        lowest_deal.flyer_id, preferred_store_id=preferred_id
+                    )
                     lowest_deal.store = store
                 lowest_deals_dict[kw] = lowest_deal.to_dict()
             else:

@@ -10,10 +10,13 @@ CONF_POSTAL_CODE: Final = "postal_code"
 CONF_CONFIG_MODE: Final = "config_mode"
 CONF_WATCHED_ITEMS: Final = "watched_items"
 CONF_SELECTED_STORES: Final = "selected_stores"
+CONF_PREFERRED_STORES: Final = "preferred_stores"
 CONF_EXCLUDED_MERCHANTS: Final = "excluded_merchants"
 CONF_INCLUDED_MERCHANTS: Final = "included_merchants"
 CONF_SCAN_INTERVAL: Final = "scan_interval"
 CONF_CLEANUP_UNUSED_LOGOS: Final = "cleanup_unused_logos"
+
+NEARBY_STORES_LIMIT: Final = 5
 
 MODE_KEYWORD: Final = "keyword"
 MODE_STORE: Final = "store"

@@ -47,6 +47,7 @@
         "title": "Flipp Options",
         "menu_options": {
           "settings": "Configure mode, stores & watched items",
+          "store_locations": "Choose preferred store locations (closest 5)",
           "upload_logo": "Upload custom store logo (PNG or SVG)",
           "cleanup_logos": "Clean up unused store logos now"
         }
@@ -62,6 +63,20 @@
           "included_merchants": "Allowed Stores Only (Keyword Mode)",
           "scan_interval": "Update Interval (Hours)",
           "cleanup_unused_logos": "Automatically clean up unused store logos"
+        }
+      },
+      "store_locations": {
+        "title": "Choose Preferred Store Location",
+        "description": "Select a store to pick your preferred branch from the closest 5 locations.",
+        "data": {
+          "store_name": "Store"
+        }
+      },
+      "pick_store_location": {
+        "title": "Select Branch for {store}",
+        "description": "Choose from the closest 5 locations for {store}, or select Auto to use the nearest straight-line store.",
+        "data": {
+          "store_id": "Store Location"
         }
       },
       "upload_logo": {
@@ -83,7 +98,8 @@
     },
     "abort": {
       "logo_uploaded": "Store logo uploaded successfully and applied.",
-      "logos_cleaned": "Cleaned up {count} unused store logo file(s)."
+      "logos_cleaned": "Cleaned up {count} unused store logo file(s).",
+      "no_nearby_stores": "No nearby flyer locations were found for {store}."
     }
   },
   "entity": {
